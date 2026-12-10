@@ -7,20 +7,35 @@ skip these tests.
 """
 import json
 import time
+from importlib import metadata
 from pathlib import Path
+from urllib.parse import unquote, urlparse
+from urllib.request import url2pathname
 
 import pytest
 import requests
 
-from volttrontesting.configs import AgentSources
 from volttrontesting.plugin import WebUser, install_platform_driver
 
-# Checkouts when they can be found (an editable install, VOLTTRON_MODULAR_DRIVERS, or this repository's place in the
-# modular tree); the Platform Driver falls back to its PyPI name.
-SOURCES = AgentSources(anchor=__file__)
-PLATFORM_DRIVER_SOURCE = SOURCES.resolve('platform-driver')
-# fake.config and fake.csv ship at the root of the fake driver's source tree, not in its package.
-FAKE_DRIVER_DIR = SOURCES.checkout('fake-driver')
+
+def _source_dir(distribution: str) -> Path | None:
+    """The directory ``distribution`` was installed from (an editable or other directory install), read from its
+    ``direct_url.json``; None when it is not installed, or was installed from an index or a wheel."""
+    try:
+        text = metadata.distribution(distribution).read_text('direct_url.json')
+    except metadata.PackageNotFoundError:
+        return None
+    info = json.loads(text) if text else {}
+    url = info.get('url', '')
+    if 'dir_info' not in info or not url.startswith('file:'):
+        return None
+    path = Path(url2pathname(unquote(urlparse(url).path)))
+    return path if path.is_dir() else None
+
+
+# fake.config and fake.csv ship at the root of the fake driver's source tree, not in its package. The Platform Driver
+# is installed by its distribution name: the copy in this environment, else the package index's.
+FAKE_DRIVER_DIR = _source_dir('volttron-lib-fake-driver')
 REGISTRY_CONFIG = 'registry_configs/fake.csv'
 
 PLATFORM_DRIVER = 'platform.driver'
@@ -70,8 +85,8 @@ def web_user():
 def platform(web_platform, tmp_path_factory):
     if FAKE_DRIVER_DIR is None:
         pytest.skip('the fake driver source tree (fake.config, fake.csv) was not found; install volttron-lib-fake-driver '
-                    'editable from its checkout')
-    driver = install_platform_driver(web_platform, PLATFORM_DRIVER_SOURCE, identity=PLATFORM_DRIVER)
+                    'from its checkout (editable or as a directory)')
+    driver = install_platform_driver(web_platform, identity=PLATFORM_DRIVER)
     driver.store_registry(REGISTRY_CONFIG, FAKE_DRIVER_DIR / 'fake.csv')
     driver.store_device(DEVICE_TOPIC, _device_config(tmp_path_factory))
     web_platform.install_agent('volttron-listener', vip_identity=LISTENER, tag='listener')
